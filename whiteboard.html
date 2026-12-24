@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Whiteboard</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #fff; }
+
+  canvas {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    display: block; touch-action: none;
+    cursor: crosshair;
+  }
+
+  #toolbar {
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px;
+    background: #fff; padding: 8px 10px; border-radius: 14px;
+    box-shadow: 0 4px 20px rgba(0,0,0,.12); z-index: 10;
+    max-width: calc(100% - 24px); user-select: none;
+  }
+  .btn {
+    border: 1px solid transparent; background: transparent; border-radius: 8px;
+    padding: 6px 10px; font-size: 14px; cursor: pointer; color: #222; white-space: nowrap;
+  }
+  .btn:hover { background: #f0f0f0; }
+  .btn.active { background: #222; color: #fff; }
+  .btn:disabled { opacity: .35; cursor: default; background: transparent; }
+  .sep { width: 1px; height: 24px; background: #e2e2e2; margin: 0 6px; }
+  .swatch {
+    width: 22px; height: 22px; border-radius: 50%; cursor: pointer;
+    border: 2px solid #fff; box-shadow: 0 0 0 1px #ccc;
+  }
+  .swatch.active { box-shadow: 0 0 0 2px #222; }
+  select {
+    font-size: 14px; padding: 5px 6px; border-radius: 8px; border: 1px solid #ddd; background: #fff; color: #222;
+  }
+
+  #editor {
+    position: fixed; display: none; z-index: 20;
+    background: transparent; border: none; outline: 2px dashed #4f7cff; outline-offset: 2px;
+    resize: none; overflow: hidden; white-space: pre-wrap; word-wrap: break-word;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.3; color: #222; padding: 2px; min-width: 120px;
+  }
+  #editor.note { background: #fff3a3; padding: 10px; width: 180px; height: 140px; line-height: 1.35; font-size: 18px; }
+
+  #status {
+    position: fixed; bottom: 12px; left: 12px; font-size: 12px; color: #666;
+    background: rgba(255,255,255,.9); padding: 5px 9px; border-radius: 8px; z-index: 10;
+    box-shadow: 0 1px 6px rgba(0,0,0,.08);
+  }
+</style>
+</head>
+<body>
+
+<canvas id="board"></canvas>
+<textarea id="editor" rows="1"></textarea>
+
+<div id="toolbar">
+  <button class="btn" data-tool="select" title="Select & move (V)">Select</button>
+  <button class="btn active" data-tool="pen" title="Pen (P)">Pen</button>
+  <button class="btn" data-tool="line" title="Line (L)">Line</button>
+  <button class="btn" data-tool="arrow" title="Arrow (A)">Arrow</button>
+  <button class="btn" data-tool="rect" title="Rectangle (R)">Box</button>
+  <button class="btn" data-tool="ellipse" title="Ellipse (O)">Circle</button>
+  <button class="btn" data-tool="text" title="Text (T)">Text</button>
+  <button class="btn" data-tool="note" title="Sticky note (N)">Note</button>
+  <button class="btn" data-tool="erase" title="Eraser (E)">Erase</button>
+
+  <div class="sep"></div>
+
+  <div class="swatch active" data-color="#111111" style="background:#111111" title="Black"></div>
+  <div class="swatch" data-color="#e03131" style="background:#e03131" title="Red"></div>
+  <div class="swatch" data-color="#2f9e44" style="background:#2f9e44" title="Green"></div>
+  <div class="swatch" data-color="#1971c2" style="background:#1971c2" title="Blue"></div>
+  <div class="swatch" data-color="#f08c00" style="background:#f08c00" title="Orange"></div>
+  <div class="swatch" data-color="#9c36b5" style="background:#9c36b5" title="Purple"></div>
+
+  <div class="sep"></div>
+
+  <select id="width" title="Stroke size">
+    <option value="2">Thin</option>
+    <option value="4" selected>Medium</option>
+    <option value="8">Thick</option>
+  </select>
+
+  <div class="sep"></div>
+
+  <button class="btn" id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+  <button class="btn" id="redoBtn" title="Redo (Ctrl+Y)">Redo</button>
+  <button class="btn" id="clearBtn" title="Clear board">Clear</button>
+
+  <div class="sep"></div>
+
+  <button class="btn" id="pngBtn" title="Download as PNG">PNG</button>
+  <button class="btn" id="jsonBtn" title="Download board data as JSON">JSON</button>
+</div>
+
+<div id="status"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  const editor = document.getElementById('editor');
+  const statusEl = document.getElementById('status');
+  const widthSelect = document.getElementById('width');
+
+  const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+  const STORE_KEY = 'whiteboard-v1';
+  const NOTE_W = 180, NOTE_H = 140, NOTE_SIZE = 18;
+
+  // ---------- State ----------
+  let objects = [];          // drawn items, in z-order
+  let undoStack = [];
+  let redoStack = [];
+  let tool = 'pen';
+  let color = '#111111';
+  let lineWidth = 4;
+  let W = 0, H = 0, dpr = 1;
+  let drawing = null;        // object being created
+  let dragging = null;       // object being moved
+  let eraserActive = false;
+  let selected = null;
+  let editing = null;        // { target, x, y, isNote, color, size }
+
+  // ---------- Persistence & history ----------
+  function load() {
+    try { objects = JSON.parse(localStorage.getItem(STORE_KEY)) || []; }
+    catch { objects = []; }
+  }
+  function save() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(objects)); } catch {}
+  }
+  function snapshot() { return JSON.stringify(objects); }
+  function pushHistory() {
+    undoStack.push(snapshot());
+    if (undoStack.length > 200) undoStack.shift();
+    redoStack = [];
+  }
+  function undo() {
+    if (editing) commitEdit();
+    if (!undoStack.length) return;
+    redoStack.push(snapshot());
+    objects = JSON.parse(undoStack.pop());
+    selected = null;
+    changed();
+  }
+  function redo() {
+    if (editing) commitEdit();
+    if (!redoStack.length) return;
+    undoStack.push(snapshot());
+    objects = JSON.parse(redoStack.pop());
+    selected = null;
+    changed();
+  }
+  function changed() {
+    save();
+    render();
+    updateUI();
+  }
+
+  // ---------- Geometry helpers ----------
+  function norm(o) {
+    return {
+      x: Math.min(o.x1, o.x2), y: Math.min(o.y1, o.y2),
+      w: Math.abs(o.x2 - o.x1), h: Math.abs(o.y2 - o.y1)
+    };
+  }
+
+  function wrapLines(c, text, font, maxW) {
+    c.font = font;
+    const out = [];
+    text.split('\n').forEach(para => {
+      if (maxW === Infinity) { out.push(para); return; }
+      const words = para.split(' ');
+      let line = '';
+      words.forEach(word => {
+        const test = line ? line + ' ' + word : word;
+        if (c.measureText(test).width > maxW && line) {
+          out.push(line);
+          line = word;
+        } else {
+          line = test;
+        }
+      });
+      out.push(line);
+    });
+    return out;
+  }
+
+  function getBox(o) {
+    switch (o.type) {
+      case 'path': {
+        const xs = o.points.map(p => p.x), ys = o.points.map(p => p.y);
+        const x = Math.min(...xs), y = Math.min(...ys);
+        return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+      }
+      case 'line': case 'arrow': case 'rect': case 'ellipse':
+        return norm(o);
+      case 'text': {
+        const font = `${o.size}px ${FONT}`;
+        const lines = wrapLines(ctx, o.text, font, Infinity);
+        ctx.font = font;
+        const w = Math.max(...lines.map(l => ctx.measureText(l).width), 10);
+        return { x: o.x, y: o.y, w, h: lines.length * o.size * 1.3 };
+      }
+      case 'note':
+        return { x: o.x, y: o.y, w: o.w, h: o.h };
+    }
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
+
+  function hitTest(p) {
+    for (let i = objects.length - 1; i >= 0; i--) {
+      const o = objects[i];
+      const b = getBox(o);
+      const pad = Math.max(6, (o.width || 4) / 2 + 4);
+      if (p.x >= b.x - pad && p.x <= b.x + b.w + pad &&
+          p.y >= b.y - pad && p.y <= b.y + b.h + pad) {
+        return o;
+      }
+    }
+    return null;
+  }
+
+  function moveObj(o, dx, dy) {
+    switch (o.type) {
+      case 'path': o.points.forEach(p => { p.x += dx; p.y += dy; }); break;
+      case 'line': case 'arrow': case 'rect': case 'ellipse':
+        o.x1 += dx; o.y1 += dy; o.x2 += dx; o.y2 += dy; break;
+      case 'text': case 'note':
+        o.x += dx; o.y += dy; break;
+    }
+  }
+
+  // ---------- Drawing ----------
+  function drawObj(c, o) {
+    c.save();
+    c.strokeStyle = o.color;
+    c.fillStyle = o.color;
+    c.lineWidth = o.width || 4;
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+
+    switch (o.type) {
+      case 'path': {
+        c.beginPath();
+        c.moveTo(o.points[0].x, o.points[0].y);
+        for (let i = 1; i < o.points.length; i++) c.lineTo(o.points[i].x, o.points[i].y);
+        c.stroke();
+        break;
+      }
+      case 'line': {
+        c.beginPath();
+        c.moveTo(o.x1, o.y1);
+        c.lineTo(o.x2, o.y2);
+        c.stroke();
+        break;
+      }
+      case 'arrow': {
+        const ang = Math.atan2(o.y2 - o.y1, o.x2 - o.x1);
+        const head = 12 + o.width * 2;
+        c.beginPath();
+        c.moveTo(o.x1, o.y1);
+        c.lineTo(o.x2, o.y2);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(o.x2, o.y2);
+        c.lineTo(o.x2 - head * Math.cos(ang - Math.PI / 6), o.y2 - head * Math.sin(ang - Math.PI / 6));
+        c.lineTo(o.x2 - head * Math.cos(ang + Math.PI / 6), o.y2 - head * Math.sin(ang + Math.PI / 6));
+        c.closePath();
+        c.fill();
+        break;
+      }
+      case 'rect': {
+        const r = norm(o);
+        c.strokeRect(r.x, r.y, r.w, r.h);
+        break;
+      }
+      case 'ellipse': {
+        const r = norm(o);
+        c.beginPath();
+        c.ellipse(r.x + r.w / 2, r.y + r.h / 2, Math.max(r.w / 2, 0.5), Math.max(r.h / 2, 0.5), 0, 0, Math.PI * 2);
+        c.stroke();
+        break;
+      }
+      case 'text': {
+        const font = `${o.size}px ${FONT}`;
+        const lh = o.size * 1.3;
+        const lines = wrapLines(c, o.text, font, Infinity);
+        c.font = font;
+        c.textBaseline = 'top';
+        lines.forEach((ln, i) => c.fillText(ln, o.x, o.y + i * lh));
+        break;
+      }
+      case 'note': {
+        c.fillStyle = '#fff3a3';
+        c.shadowColor = 'rgba(0,0,0,.18)';
+        c.shadowBlur = 12;
+        c.shadowOffsetY = 4;
+        c.fillRect(o.x, o.y, o.w, o.h);
+        c.shadowColor = 'transparent';
+        c.shadowBlur = 0;
+        c.shadowOffsetY = 0;
+        c.fillStyle = '#222';
+        const font = `${NOTE_SIZE}px ${FONT}`;
+        const lh = NOTE_SIZE * 1.35;
+        const lines = wrapLines(c, o.text, font, o.w - 20);
+        c.font = font;
+        c.textBaseline = 'top';
+        lines.forEach((ln, i) => c.fillText(ln, o.x + 10, o.y + 10 + i * lh));
+        break;
+      }
+    }
+    c.restore();
+  }
+
+  function drawGrid(c) {
+    c.fillStyle = '#dedede';
+    for (let x = 12; x < W; x += 24) {
+      for (let y = 12; y < H; y += 24) c.fillRect(x, y, 1.5, 1.5);
+    }
+  }
+
+  function render() {
+    if (!W || !H) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+    drawGrid(ctx);
+    for (const o of objects) {
+      if (editing && editing.target === o) continue; // overlay editor is showing it
+      drawObj(ctx, o);
+    }
+    if (drawing) drawObj(ctx, drawing);
+    if (selected) {
+      const b = getBox(selected);
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#4f7cff';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(b.x - 6, b.y - 6, b.w + 12, b.h + 12);
+      ctx.restore();
+    }
+  }
+
+  function resize() {
+    dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    render();
+  }
+
+  // ---------- Text / sticky editing ----------
+  function startEdit(target, x, y, isNote) {
+    if (editing) commitEdit();
+    editing = {
+      target,
+      x: target ? target.x : x,
+      y: target ? target.y : y,
+      isNote: target ? target.type === 'note' : isNote,
+      color: target ? target.color : color,
+      size: target ? (target.size || NOTE_SIZE) : Math.round(lineWidth * 4 + 12)
+    };
+    const isN = editing.isNote;
+    editor.className = isN ? 'note' : '';
+    editor.value = target ? target.text : '';
+    editor.style.left = editing.x + 'px';
+    editor.style.top = editing.y + 'px';
+    editor.style.color = isN ? '#222' : editing.color;
+    editor.style.fontSize = (isN ? NOTE_SIZE : editing.size) + 'px';
+    editor.style.width = isN ? '' : '320px';
+    editor.style.height = isN ? '' : 'auto';
+    editor.style.display = 'block';
+    if (!isN) autoGrow();
+    if (isN && !target) {
+      editor.style.left = editing.x + 'px';
+      editor.style.top = editing.y + 'px';
+    }
+    render();
+    // Focus after the browser finishes the click; otherwise the canvas click
+    // steals focus back and the editor closes before you can type.
+    setTimeout(() => {
+      if (!editing) return;
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+    }, 0);
+  }
+
+  function autoGrow() {
+    if (editing && !editing.isNote) {
+      editor.style.height = 'auto';
+      editor.style.height = editor.scrollHeight + 'px';
+    }
+  }
+
+  function commitEdit() {
+    if (!editing) return;
+    const ed = editing;
+    const text = editor.value;
+    editing = null;
+    editor.style.display = 'none';
+    editor.value = '';
+    editor.className = '';
+
+    if (ed.target) {
+      if (!text.trim()) {
+        pushHistory();
+        objects = objects.filter(o => o !== ed.target);
+      } else if (text !== ed.target.text) {
+        pushHistory();
+        ed.target.text = text;
+      }
+      changed();
+      return;
+    }
+
+    if (!text.trim()) { render(); return; }
+    pushHistory();
+    if (ed.isNote) {
+      objects.push({ type: 'note', color: ed.color, x: ed.x, y: ed.y, w: NOTE_W, h: NOTE_H, text, size: NOTE_SIZE, width: 2 });
+    } else {
+      objects.push({ type: 'text', color: ed.color, x: ed.x, y: ed.y, text, size: ed.size, width: 2 });
+    }
+    changed();
+  }
+
+  editor.addEventListener('input', autoGrow);
+  editor.addEventListener('blur', commitEdit);
+  editor.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); editor.blur(); }
+  });
+
+  // ---------- Pointer handling ----------
+  function eraseAt(p) {
+    const hit = hitTest(p);
+    if (hit) {
+      objects = objects.filter(o => o !== hit);
+      if (selected === hit) selected = null;
+      render();
+    }
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    if (editing) commitEdit();
+    const p = { x: e.clientX, y: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+
+    if (tool === 'select') {
+      const hit = hitTest(p);
+      selected = hit || null;
+      if (hit) {
+        pushHistory();
+        dragging = { obj: hit, last: p, moved: false };
+      }
+      render();
+      updateUI();
+      return;
+    }
+
+    if (tool === 'erase') {
+      pushHistory();
+      eraserActive = true;
+      eraseAt(p);
+      return;
+    }
+
+    if (tool === 'text' || tool === 'note') {
+      startEdit(null, p.x, p.y, tool === 'note');
+      return;
+    }
+
+    pushHistory();
+    if (tool === 'pen') {
+      drawing = { type: 'path', color, width: lineWidth, points: [p] };
+    } else {
+      drawing = { type: tool, color, width: lineWidth, x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+    }
+    objects.push(drawing);
+    render();
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    const p = { x: e.clientX, y: e.clientY };
+
+    if (dragging) {
+      const dx = p.x - dragging.last.x;
+      const dy = p.y - dragging.last.y;
+      if (dx || dy) dragging.moved = true;
+      moveObj(dragging.obj, dx, dy);
+      dragging.last = p;
+      render();
+      return;
+    }
+
+    if (eraserActive) { eraseAt(p); return; }
+
+    if (drawing) {
+      if (drawing.type === 'path') drawing.points.push(p);
+      else { drawing.x2 = p.x; drawing.y2 = p.y; }
+      render();
+    }
+  });
+
+  function endPointer() {
+    if (dragging) {
+      if (!dragging.moved) undoStack.pop(); // nothing actually moved
+      dragging = null;
+      changed();
+      return;
+    }
+    if (eraserActive) {
+      eraserActive = false;
+      changed();
+      return;
+    }
+    if (drawing) {
+      const d = drawing;
+      drawing = null;
+      const trivial = d.type === 'path'
+        ? d.points.length < 2
+        : Math.hypot(d.x2 - d.x1, d.y2 - d.y1) < 3;
+      if (trivial) {
+        objects = objects.filter(o => o !== d);
+        undoStack.pop();
+      }
+      changed();
+    }
+  }
+  // Stop the canvas from taking focus away from the text editor on click
+  canvas.addEventListener('mousedown', e => e.preventDefault());
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  // ---------- Tools & UI ----------
+  function setTool(t) {
+    if (editing) commitEdit();
+    tool = t;
+    selected = null;
+    document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
+    canvas.style.cursor = t === 'select' ? 'default' : t === 'text' ? 'text' : t === 'erase' ? 'cell' : 'crosshair';
+    render();
+    updateUI();
+  }
+
+  function setColor(c) {
+    color = c;
+    document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.color === c));
+    if (selected && selected.type !== 'note') {
+      pushHistory();
+      selected.color = c;
+      changed();
+    }
+  }
+
+  function updateUI() {
+    document.getElementById('undoBtn').disabled = !undoStack.length;
+    document.getElementById('redoBtn').disabled = !redoStack.length;
+    const count = objects.length;
+    let msg = `${count} item${count === 1 ? '' : 's'} · saved in this browser · `;
+    msg += selected
+      ? 'Drag to move · Delete to remove · Esc to deselect'
+      : 'Shortcuts: V P L A R O T N E · Ctrl+Z / Ctrl+Y';
+    statusEl.textContent = msg;
+  }
+
+  function download(href, name) {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function exportPNG() {
+    if (editing) commitEdit();
+    const off = document.createElement('canvas');
+    off.width = canvas.width;
+    off.height = canvas.height;
+    const c = off.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = '#fff';
+    c.fillRect(0, 0, W, H);
+    objects.forEach(o => drawObj(c, o));
+    off.toBlob(blob => {
+      const url = URL.createObjectURL(blob);
+      download(url, 'whiteboard.png');
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+  }
+
+  function exportJSON() {
+    if (editing) commitEdit();
+    const blob = new Blob([JSON.stringify(objects, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    download(url, 'whiteboard.json');
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function clearBoard() {
+    if (editing) commitEdit();
+    if (!objects.length) return;
+    // No confirm() dialog: some browsers and preview windows block it,
+    // which made the button look dead. Clear is undoable instead.
+    pushHistory();
+    objects = [];
+    selected = null;
+    changed();
+  }
+
+  document.querySelectorAll('[data-tool]').forEach(b =>
+    b.addEventListener('click', () => setTool(b.dataset.tool)));
+  document.querySelectorAll('.swatch').forEach(s =>
+    s.addEventListener('click', () => setColor(s.dataset.color)));
+  widthSelect.addEventListener('change', () => {
+    lineWidth = parseInt(widthSelect.value, 10);
+  });
+  document.getElementById('undoBtn').addEventListener('click', undo);
+  document.getElementById('redoBtn').addEventListener('click', redo);
+  document.getElementById('clearBtn').addEventListener('click', clearBoard);
+  document.getElementById('pngBtn').addEventListener('click', exportPNG);
+  document.getElementById('jsonBtn').addEventListener('click', exportJSON);
+
+  // Keep toolbar buttons from stealing focus from the text editor
+  document.getElementById('toolbar').addEventListener('pointerdown', e => {
+    if (e.target.tagName !== 'SELECT') e.preventDefault();
+  });
+
+  window.addEventListener('keydown', e => {
+    if (document.activeElement === editor) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+
+    if (mod && key === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if (mod && key === 'y') { e.preventDefault(); redo(); return; }
+    if (mod) return;
+
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
+      e.preventDefault();
+      pushHistory();
+      objects = objects.filter(o => o !== selected);
+      selected = null;
+      changed();
+      return;
+    }
+    if (e.key === 'Escape') {
+      selected = null;
+      render();
+      updateUI();
+      return;
+    }
+
+    const map = { v: 'select', p: 'pen', l: 'line', a: 'arrow', r: 'rect', o: 'ellipse', t: 'text', n: 'note', e: 'erase' };
+    if (map[key]) setTool(map[key]);
+  });
+
+  window.addEventListener('resize', resize);
+
+  // ---------- Init ----------
+  load();
+  resize();
+  setTool('pen');
+  updateUI();
+})();
+</script>
+</body>
+</html>
